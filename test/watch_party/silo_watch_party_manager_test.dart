@@ -160,6 +160,31 @@ void main() {
     expect(SiloWatchPartyManager.nextEpisodeId(episodes, 'special'), isNull);
   });
 
+  test('the previous episode follows season and episode order', () {
+    Map<String, dynamic> ep(String id, int season, int number) => {
+      'Id': id,
+      'ParentIndexNumber': season,
+      'IndexNumber': number,
+    };
+    final episodes = [
+      ep('s2e1', 2, 1),
+      ep('special', 0, 1),
+      ep('s1e2', 1, 2),
+      ep('s1e1', 1, 1),
+    ];
+    expect(SiloWatchPartyManager.previousEpisodeId(episodes, 's2e1'), 's1e2');
+    expect(SiloWatchPartyManager.previousEpisodeId(episodes, 's1e2'), 's1e1');
+    expect(SiloWatchPartyManager.previousEpisodeId(episodes, 's1e1'), isNull);
+    expect(
+      SiloWatchPartyManager.previousEpisodeId(episodes, 'special'),
+      isNull,
+    );
+    expect(
+      SiloWatchPartyManager.previousEpisodeId(episodes, 'missing'),
+      isNull,
+    );
+  });
+
   test('follows the signed-in server, not the newest connection', () async {
     final getIt = GetIt.instance;
     addTearDown(getIt.reset);
