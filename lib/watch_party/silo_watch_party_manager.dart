@@ -160,9 +160,10 @@ class SiloWatchPartyManager extends ChangeNotifier {
   int? _startLeadMs;
   ({int calledAtMs, int fromMs})? _startTiming;
   bool _interceptorInstalled = false;
-  // The host's move to the next episode while it looks the episode up, so a
-  // second press or the end of the episode doesn't move the room twice. A
-  // stop, a pick or leaving the room drops it, so it can't undo them.
+  // The host's move to the next or previous episode while it looks the
+  // episode up, so a second press or the end of the episode doesn't move the
+  // room twice. A stop, a pick or leaving the room drops it, so it can't
+  // undo them.
   Object? _nextMove;
   Timer? _reportTimer;
   Duration? _reportEvery;
@@ -381,12 +382,16 @@ class SiloWatchPartyManager extends ChangeNotifier {
 
   /// Host, from the player's Next or the end of an episode: moves everyone
   /// on to the series' next episode. A room the server just ended starts
-  /// again on it, so nobody is left in the lobby.
-  Future<void> _playNextEpisode(String? contentId) async {
+  /// again on it, so nobody is left in the lobby. With [previous], from the
+  /// player's Previous, moves everyone back to the episode before instead.
+  Future<void> _playNextEpisode(
+    String? contentId, {
+    bool previous = false,
+  }) async {
     if (_nextMove != null) return;
     final move = _nextMove = Object();
     try {
-      final next = await _nextEpisodeAfter(contentId);
+      final next = await _nextEpisodeAfter(contentId, previous: previous);
       if (next == null ||
           _nextMove != move ||
           _room?.selectedContentId != contentId) {
@@ -398,9 +403,12 @@ class SiloWatchPartyManager extends ChangeNotifier {
     }
   }
 
-  /// The id of the series' episode after [contentId], when the room plays an
-  /// episode that has one.
-  Future<String?> _nextEpisodeAfter(String? contentId) async {
+  /// The id of the series' episode after [contentId], or before it with
+  /// [previous], when the room plays an episode that has one.
+  Future<String?> _nextEpisodeAfter(
+    String? contentId, {
+    bool previous = false,
+  }) async {
     final client = _client;
     if (contentId == null || client == null) return null;
     try {
@@ -414,9 +422,15 @@ class SiloWatchPartyManager extends ChangeNotifier {
                 const [])
           if (e is Map<String, dynamic> && e['Id'] is String) e,
       ];
-      return nextEpisodeId(episodes, contentId);
+      return previous
+          ? previousEpisodeId(episodes, contentId)
+          : nextEpisodeId(episodes, contentId);
     } catch (e) {
-      _logger.w('Watch Party: finding the next episode failed', error: e);
+      _logger.w(
+        'Watch Party: finding the ${previous ? 'previous' : 'next'} '
+        'episode failed',
+        error: e,
+      );
       return null;
     }
   }
@@ -428,6 +442,24 @@ class SiloWatchPartyManager extends ChangeNotifier {
     return _hostAction((api, id, token) => api.playNow(id, token, contentId));
   }
 
+  /// The series' [episodes] in season and episode order, specials left out.
+  static List<Map<String, dynamic>> _inEpisodeOrder(
+    List<Map<String, dynamic>> episodes,
+  ) {
+    int number(Map<String, dynamic> e, String key) =>
+        (e[key] as num?)?.toInt() ?? 0;
+    return episodes.where((e) => number(e, 'ParentIndexNumber') > 0).toList()
+      ..sort((a, b) {
+        final season = number(
+          a,
+          'ParentIndexNumber',
+        ).compareTo(number(b, 'ParentIndexNumber'));
+        return season != 0
+            ? season
+            : number(a, 'IndexNumber').compareTo(number(b, 'IndexNumber'));
+      });
+  }
+
   /// The episode after [currentId] in season and episode order, specials
   /// left out.
   @visibleForTesting
@@ -435,22 +467,23 @@ class SiloWatchPartyManager extends ChangeNotifier {
     List<Map<String, dynamic>> episodes,
     String currentId,
   ) {
-    int number(Map<String, dynamic> e, String key) =>
-        (e[key] as num?)?.toInt() ?? 0;
-    final ordered =
-        episodes.where((e) => number(e, 'ParentIndexNumber') > 0).toList()
-          ..sort((a, b) {
-            final season = number(
-              a,
-              'ParentIndexNumber',
-            ).compareTo(number(b, 'ParentIndexNumber'));
-            return season != 0
-                ? season
-                : number(a, 'IndexNumber').compareTo(number(b, 'IndexNumber'));
-          });
+    final ordered = _inEpisodeOrder(episodes);
     final at = ordered.indexWhere((e) => e['Id'] == currentId);
     if (at < 0 || at + 1 >= ordered.length) return null;
     return ordered[at + 1]['Id'] as String;
+  }
+
+  /// The episode before [currentId] in season and episode order, specials
+  /// left out.
+  @visibleForTesting
+  static String? previousEpisodeId(
+    List<Map<String, dynamic>> episodes,
+    String currentId,
+  ) {
+    final ordered = _inEpisodeOrder(episodes);
+    final at = ordered.indexWhere((e) => e['Id'] == currentId);
+    if (at < 1) return null;
+    return ordered[at - 1]['Id'] as String;
   }
 
   /// The vote room's titles, most votes first.
@@ -1782,7 +1815,18 @@ class SiloWatchPartyManager extends ChangeNotifier {
         }
         return true;
       case TransportAction.previous:
-        // The room plays one item, and the host picks the next.
+        // The host's Previous restarts the title for everyone a few seconds
+        // in, as the player does outside a party, and before that moves
+        // everyone back an episode. A guest's player stays with the room.
+        if (room.isHost) {
+          if (_playbackManager.state.position.inSeconds > 3) {
+            _requestTransport('seek', 0);
+          } else {
+            unawaited(
+              _playNextEpisode(room.selectedContentId, previous: true),
+            );
+          }
+        }
         return true;
       case TransportAction.stop:
         // Leaving the player stays in the room.
